@@ -282,4 +282,73 @@ class ExampleUnitTest {
         assertEquals(1, removed.size)
         assertEquals(ex2.name, removed[0].exerciseName)
     }
+
+    @Test
+    fun testAudioOutputRoutingDeterminism() {
+        // 1. HEADPHONES route with headphones connected -> strictly media usage (never alarm speaker bleed), loud boosts PCM gain
+        val headphonesConnectedPlan = com.example.ui.util.SoundCueUtil.resolveRoutingPlan(
+            route = com.example.ui.util.AudioOutputRoute.HEADPHONES,
+            isLoudModeEnabled = true,
+            hasHeadphonesConnected = true
+        )
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, headphonesConnectedPlan.usage)
+        assertEquals(android.media.AudioManager.STREAM_MUSIC, headphonesConnectedPlan.streamType)
+        assertTrue(headphonesConnectedPlan.preferHeadphones)
+        org.junit.Assert.assertFalse(headphonesConnectedPlan.preferSpeaker)
+        assertTrue(headphonesConnectedPlan.shouldPlay)
+        assertTrue(headphonesConnectedPlan.boostGain)
+
+        // 2. HEADPHONES route without headphones connected -> never randomly blasts from phone speaker
+        val headphonesDisconnectedPlan = com.example.ui.util.SoundCueUtil.resolveRoutingPlan(
+            route = com.example.ui.util.AudioOutputRoute.HEADPHONES,
+            isLoudModeEnabled = true,
+            hasHeadphonesConnected = false
+        )
+        org.junit.Assert.assertFalse(headphonesDisconnectedPlan.shouldPlay)
+
+        // 3. SPEAKER route even with headphones connected -> forces built-in speaker & alarm stream
+        val speakerForcedPlan = com.example.ui.util.SoundCueUtil.resolveRoutingPlan(
+            route = com.example.ui.util.AudioOutputRoute.SPEAKER,
+            isLoudModeEnabled = false,
+            hasHeadphonesConnected = true
+        )
+        assertEquals(android.media.AudioAttributes.USAGE_ALARM, speakerForcedPlan.usage)
+        assertEquals(android.media.AudioManager.STREAM_ALARM, speakerForcedPlan.streamType)
+        assertTrue(speakerForcedPlan.preferSpeaker)
+        org.junit.Assert.assertFalse(speakerForcedPlan.preferHeadphones)
+        assertTrue(speakerForcedPlan.shouldPlay)
+
+        // 4. AUTO route with headphones connected + loud mode -> stays on headphones (USAGE_MEDIA), no speaker leak
+        val autoHeadphonesPlan = com.example.ui.util.SoundCueUtil.resolveRoutingPlan(
+            route = com.example.ui.util.AudioOutputRoute.AUTO,
+            isLoudModeEnabled = true,
+            hasHeadphonesConnected = true
+        )
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, autoHeadphonesPlan.usage)
+        assertTrue(autoHeadphonesPlan.preferHeadphones)
+        assertTrue(autoHeadphonesPlan.boostGain)
+
+        // 5. AUTO route without headphones -> speaker with alarm stream when loud
+        val autoSpeakerLoudPlan = com.example.ui.util.SoundCueUtil.resolveRoutingPlan(
+            route = com.example.ui.util.AudioOutputRoute.AUTO,
+            isLoudModeEnabled = true,
+            hasHeadphonesConnected = false
+        )
+        assertEquals(android.media.AudioAttributes.USAGE_ALARM, autoSpeakerLoudPlan.usage)
+        assertTrue(autoSpeakerLoudPlan.preferSpeaker)
+
+        // 6. Code parsing & headphone priority ordering
+        assertEquals(
+            com.example.ui.util.AudioOutputRoute.HEADPHONES,
+            com.example.ui.util.AudioOutputRoute.fromCode("HEADPHONES")
+        )
+        assertEquals(
+            com.example.ui.util.AudioOutputRoute.AUTO,
+            com.example.ui.util.AudioOutputRoute.fromCode("UNKNOWN")
+        )
+        assertTrue(
+            com.example.ui.util.SoundCueUtil.headphoneTypePriority(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) >
+                com.example.ui.util.SoundCueUtil.headphoneTypePriority(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        )
+    }
 }

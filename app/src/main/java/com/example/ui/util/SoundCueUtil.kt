@@ -2,14 +2,37 @@ package com.example.ui.util
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.ToneGenerator
+import android.os.Build
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+enum class AudioOutputRoute(val code: String, val label: String) {
+    AUTO("AUTO", "Auto"),
+    HEADPHONES("HEADPHONES", "Słuchawki"),
+    SPEAKER("SPEAKER", "Głośnik");
+
+    companion object {
+        fun fromCode(code: String?): AudioOutputRoute {
+            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: AUTO
+        }
+    }
+}
+
+data class AudioRoutingPlan(
+    val usage: Int,
+    val streamType: Int,
+    val preferHeadphones: Boolean,
+    val preferSpeaker: Boolean,
+    val shouldPlay: Boolean,
+    val boostGain: Boolean
+)
 
 object SoundCueUtil {
     private const val SAMPLE_RATE = 44100
@@ -22,13 +45,181 @@ object SoundCueUtil {
     fun normalizeVolume(volume: Float): Float = volume.coerceIn(0f, 1f)
 
     /**
-     * Adjusts the device's Android audio stream volume (MUSIC or ALARM) proportionally to
-     * the in-app slider so turning volume up inside the app genuinely increases speaker output.
+     * Deterministic audio routing policy:
+     * - HEADPHONES: strictly uses USAGE_MEDIA + setPreferredDevice(headphones) so Android never
+     *   leaks cues through the phone speaker (even when Loud Mode boosts PCM gain). If no
+     *   headphones are connected, skips speaker output instead of playing randomly from the phone.
+     * - SPEAKER: uses USAGE_ALARM + setPreferredDevice(builtinSpeaker) so cues play reliably from
+     *   the phone speaker even while Bluetooth/wired headphones are connected.
+     * - AUTO: uses headphones (USAGE_MEDIA) whenever connected (preventing alarm dual-routing bleed),
+     *   otherwise routes to the phone speaker (USAGE_ALARM when loud mode is enabled).
      */
-    fun applySystemStreamVolume(context: Context, volume: Float, useAlarmStream: Boolean) {
+    fun resolveRoutingPlan(
+        route: AudioOutputRoute,
+        isLoudModeEnabled: Boolean,
+        hasHeadphonesConnected: Boolean
+    ): AudioRoutingPlan {
+        return when (route) {
+            AudioOutputRoute.HEADPHONES -> AudioRoutingPlan(
+                usage = AudioAttributes.USAGE_MEDIA,
+                streamType = AudioManager.STREAM_MUSIC,
+                preferHeadphones = true,
+                preferSpeaker = false,
+                shouldPlay = hasHeadphonesConnected,
+                boostGain = isLoudModeEnabled
+            )
+            AudioOutputRoute.SPEAKER -> AudioRoutingPlan(
+                usage = AudioAttributes.USAGE_ALARM,
+                streamType = AudioManager.STREAM_ALARM,
+                preferHeadphones = false,
+                preferSpeaker = true,
+                shouldPlay = true,
+                boostGain = isLoudModeEnabled
+            )
+            AudioOutputRoute.AUTO -> {
+                if (hasHeadphonesConnected) {
+                    AudioRoutingPlan(
+                        usage = AudioAttributes.USAGE_MEDIA,
+                        streamType = AudioManager.STREAM_MUSIC,
+                        preferHeadphones = true,
+                        preferSpeaker = false,
+                        shouldPlay = true,
+                        boostGain = isLoudModeEnabled
+                    )
+                } else {
+                    AudioRoutingPlan(
+                        usage = if (isLoudModeEnabled) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA,
+                        streamType = if (isLoudModeEnabled) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC,
+                        preferHeadphones = false,
+                        preferSpeaker = true,
+                        shouldPlay = true,
+                        boostGain = isLoudModeEnabled
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveControlStream(
+        route: AudioOutputRoute,
+        isLoudModeEnabled: Boolean,
+        hasHeadphonesConnected: Boolean
+    ): Int {
+        return resolveRoutingPlan(route, isLoudModeEnabled, hasHeadphonesConnected).streamType
+    }
+
+    fun isHeadphoneDeviceType(deviceType: Int): Boolean {
+        if (deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            deviceType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            deviceType == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            deviceType == AudioDeviceInfo.TYPE_USB_DEVICE
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            deviceType == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            deviceType == AudioDeviceInfo.TYPE_HEARING_AID
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (deviceType == AudioDeviceInfo.TYPE_BLE_HEADSET || deviceType == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Higher priority wins when multiple headphone/external audio outputs are attached.
+     */
+    fun headphoneTypePriority(deviceType: Int): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            deviceType == AudioDeviceInfo.TYPE_BLE_HEADSET
+        ) {
+            return 100
+        }
+        if (deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return 95
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            deviceType == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return 90
+        }
+        if (deviceType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            deviceType == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+        ) {
+            return 85
+        }
+        if (deviceType == AudioDeviceInfo.TYPE_USB_DEVICE) return 75
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            deviceType == AudioDeviceInfo.TYPE_HEARING_AID
+        ) {
+            return 70
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            deviceType == AudioDeviceInfo.TYPE_BLE_SPEAKER
+        ) {
+            return 60
+        }
+        if (deviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return 40
+        return 0
+    }
+
+    fun findConnectedHeadphoneDevice(context: Context): AudioDeviceInfo? {
+        return try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter { it.isSink && isHeadphoneDeviceType(it.type) }
+                .maxByOrNull { headphoneTypePriority(it.type) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getConnectedHeadphonesLabel(context: Context): String? {
+        val device = findConnectedHeadphoneDevice(context) ?: return null
+        val name = device.productName?.toString()?.trim().orEmpty()
+        return if (name.isNotEmpty()) {
+            name
+        } else {
+            when (device.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth"
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Przewodowe"
+                else -> "Słuchawki"
+            }
+        }
+    }
+
+    fun findBuiltInSpeakerDevice(context: Context): AudioDeviceInfo? {
+        return try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Adjusts the device's Android audio stream volume matching the active route & mode
+     * so turning volume up inside the app genuinely increases output loudness.
+     */
+    fun applySystemStreamVolume(
+        context: Context,
+        volume: Float,
+        useAlarmStream: Boolean,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         try {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val stream = if (useAlarmStream) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
+            if (audioManager.isVolumeFixed) return
+            val hasHeadphones = findConnectedHeadphoneDevice(context) != null
+            val stream = resolveControlStream(outputRoute, useAlarmStream, hasHeadphones)
             val maxVolume = audioManager.getStreamMaxVolume(stream)
             if (maxVolume > 0) {
                 val targetIndex = (normalizeVolume(volume) * maxVolume).roundToInt().coerceIn(0, maxVolume)
@@ -41,7 +232,7 @@ object SoundCueUtil {
 
     /**
      * Generates full-scale 16-bit PCM samples with fundamental + 2nd harmonic
-     * (significantly louder and clearer on smartphone speakers than ToneGenerator).
+     * (significantly louder and clearer on smartphone speakers and earbuds than ToneGenerator).
      */
     internal fun generatePcmSamples(
         segments: List<ToneSegment>,
@@ -89,19 +280,46 @@ object SoundCueUtil {
     }
 
     private fun playToneSegments(
+        context: Context?,
         segments: List<ToneSegment>,
         volume: Float,
         useAlarmStream: Boolean,
+        outputRoute: AudioOutputRoute,
         fallbackTone: Int,
         fallbackDurationMs: Int
     ) {
         val clampedVol = normalizeVolume(volume)
         if (clampedVol <= 0f) return
 
+        val appContext = context?.applicationContext
         audioExecutor.execute {
-            val played = playViaAudioTrack(segments, clampedVol, useAlarmStream)
+            val headphoneDevice = appContext?.let { findConnectedHeadphoneDevice(it) }
+            val speakerDevice = appContext?.let { findBuiltInSpeakerDevice(it) }
+            val hasHeadphones = headphoneDevice != null
+
+            val plan = resolveRoutingPlan(
+                route = outputRoute,
+                isLoudModeEnabled = useAlarmStream,
+                hasHeadphonesConnected = if (appContext != null) hasHeadphones else (outputRoute == AudioOutputRoute.HEADPHONES)
+            )
+
+            // User explicitly selected HEADPHONES while no headphones are connected -> do not blast phone speaker
+            if (!plan.shouldPlay) return@execute
+
+            val preferredDevice: AudioDeviceInfo? = when {
+                plan.preferHeadphones -> headphoneDevice
+                plan.preferSpeaker -> speakerDevice
+                else -> null
+            }
+
+            val played = playViaAudioTrack(
+                segments = segments,
+                volume = clampedVol,
+                plan = plan,
+                preferredDevice = preferredDevice
+            )
             if (!played) {
-                playViaToneGenerator(fallbackTone, fallbackDurationMs, clampedVol, useAlarmStream)
+                playViaToneGenerator(fallbackTone, fallbackDurationMs, clampedVol, plan.streamType)
             }
         }
     }
@@ -109,22 +327,17 @@ object SoundCueUtil {
     private fun playViaAudioTrack(
         segments: List<ToneSegment>,
         volume: Float,
-        useAlarmStream: Boolean
+        plan: AudioRoutingPlan,
+        preferredDevice: AudioDeviceInfo?
     ): Boolean {
         var track: AudioTrack? = null
         return try {
-            val samples = generatePcmSamples(segments, volume, boostGain = useAlarmStream)
+            val samples = generatePcmSamples(segments, volume, boostGain = plan.boostGain)
             if (samples.isEmpty()) return true
 
             val bufferBytes = samples.size * 2
-            val usage = if (useAlarmStream) {
-                AudioAttributes.USAGE_ALARM
-            } else {
-                AudioAttributes.USAGE_MEDIA
-            }
-
             val audioAttributes = AudioAttributes.Builder()
-                .setUsage(usage)
+                .setUsage(plan.usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
@@ -144,6 +357,11 @@ object SoundCueUtil {
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 track.release()
                 return false
+            }
+
+            // Explicitly pin the AudioTrack output device so Android doesn't route randomly
+            if (preferredDevice != null) {
+                track.setPreferredDevice(preferredDevice)
             }
 
             track.write(samples, 0, samples.size)
@@ -166,13 +384,12 @@ object SoundCueUtil {
         toneType: Int,
         durationMs: Int,
         volume: Float,
-        useAlarmStream: Boolean
+        streamType: Int
     ) {
         var generator: ToneGenerator? = null
         try {
-            val stream = if (useAlarmStream) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
             val toneVol = (normalizeVolume(volume) * 100f).roundToInt().coerceIn(1, 100)
-            generator = ToneGenerator(stream, toneVol)
+            generator = ToneGenerator(streamType, toneVol)
             generator.startTone(toneType, durationMs)
             Thread.sleep(durationMs.toLong() + 40L)
         } catch (_: Exception) {
@@ -185,13 +402,20 @@ object SoundCueUtil {
     }
 
     /**
-     * Quick preview beep when adjusting volume or tapping Test
+     * Quick preview beep when adjusting volume, changing output device, or tapping Test
      */
-    fun playVolumePreviewCue(volume: Float = 1.0f, useAlarmStream: Boolean = false) {
+    fun playVolumePreviewCue(
+        context: Context? = null,
+        volume: Float = 1.0f,
+        useAlarmStream: Boolean = false,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         playToneSegments(
+            context = context,
             segments = listOf(ToneSegment(1046.5, 130)),
             volume = volume,
             useAlarmStream = useAlarmStream,
+            outputRoute = outputRoute,
             fallbackTone = ToneGenerator.TONE_PROP_BEEP,
             fallbackDurationMs = 130
         )
@@ -200,11 +424,18 @@ object SoundCueUtil {
     /**
      * Short beep for 3, 2, 1 countdown warnings before interval conclusion
      */
-    fun playCountdownTick(volume: Float = 1.0f, useAlarmStream: Boolean = false) {
+    fun playCountdownTick(
+        context: Context? = null,
+        volume: Float = 1.0f,
+        useAlarmStream: Boolean = false,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         playToneSegments(
+            context = context,
             segments = listOf(ToneSegment(880.0, 95)),
             volume = volume,
             useAlarmStream = useAlarmStream,
+            outputRoute = outputRoute,
             fallbackTone = ToneGenerator.TONE_PROP_BEEP,
             fallbackDurationMs = 100
         )
@@ -213,8 +444,14 @@ object SoundCueUtil {
     /**
      * Strong double tone when a work set ends
      */
-    fun playSetEndedCue(volume: Float = 1.0f, useAlarmStream: Boolean = false) {
+    fun playSetEndedCue(
+        context: Context? = null,
+        volume: Float = 1.0f,
+        useAlarmStream: Boolean = false,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         playToneSegments(
+            context = context,
             segments = listOf(
                 ToneSegment(1046.5, 130),
                 ToneSegment(0.0, 60),
@@ -222,6 +459,7 @@ object SoundCueUtil {
             ),
             volume = volume,
             useAlarmStream = useAlarmStream,
+            outputRoute = outputRoute,
             fallbackTone = ToneGenerator.TONE_CDMA_ALERT_NETWORK_LITE,
             fallbackDurationMs = 350
         )
@@ -230,8 +468,14 @@ object SoundCueUtil {
     /**
      * Crisp upbeat triple chime when a rest interval concludes (time to lift!)
      */
-    fun playRestConcludedCue(volume: Float = 1.0f, useAlarmStream: Boolean = false) {
+    fun playRestConcludedCue(
+        context: Context? = null,
+        volume: Float = 1.0f,
+        useAlarmStream: Boolean = false,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         playToneSegments(
+            context = context,
             segments = listOf(
                 ToneSegment(880.0, 100),
                 ToneSegment(0.0, 45),
@@ -241,6 +485,7 @@ object SoundCueUtil {
             ),
             volume = volume,
             useAlarmStream = useAlarmStream,
+            outputRoute = outputRoute,
             fallbackTone = ToneGenerator.TONE_PROP_ACK,
             fallbackDurationMs = 400
         )
@@ -249,8 +494,14 @@ object SoundCueUtil {
     /**
      * Celebratory chime when the entire workout finishes
      */
-    fun playWorkoutCompleteCue(volume: Float = 1.0f, useAlarmStream: Boolean = false) {
+    fun playWorkoutCompleteCue(
+        context: Context? = null,
+        volume: Float = 1.0f,
+        useAlarmStream: Boolean = false,
+        outputRoute: AudioOutputRoute = AudioOutputRoute.AUTO
+    ) {
         playToneSegments(
+            context = context,
             segments = listOf(
                 ToneSegment(784.0, 100),
                 ToneSegment(0.0, 35),
@@ -262,6 +513,7 @@ object SoundCueUtil {
             ),
             volume = volume,
             useAlarmStream = useAlarmStream,
+            outputRoute = outputRoute,
             fallbackTone = ToneGenerator.TONE_CDMA_HIGH_L,
             fallbackDurationMs = 500
         )

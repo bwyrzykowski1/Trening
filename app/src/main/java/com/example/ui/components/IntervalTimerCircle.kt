@@ -20,9 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeOff
@@ -54,11 +57,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.RestTimerColor
 import com.example.ui.theme.WorkTimerColor
+import com.example.ui.util.AudioOutputRoute
 import kotlin.math.roundToInt
 
 enum class IntervalPhase(val label: String, val description: String) {
@@ -75,11 +81,14 @@ fun IntervalTimerCircle(
     isSoundEnabled: Boolean = true,
     soundVolume: Float = 1.0f,
     isLoudModeEnabled: Boolean = false,
+    audioOutputRoute: AudioOutputRoute = AudioOutputRoute.AUTO,
+    connectedHeadphonesName: String? = null,
     onToggleSound: () -> Unit = {},
     onSoundVolumeChange: (Float) -> Unit = {},
     onSoundVolumeChangeFinished: () -> Unit = {},
     onAdjustSoundVolume: (Float) -> Unit = {},
     onToggleLoudMode: () -> Unit = {},
+    onSelectAudioOutputRoute: (AudioOutputRoute) -> Unit = {},
     onTestSound: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSkipInterval: () -> Unit,
@@ -313,7 +322,13 @@ fun IntervalTimerCircle(
                             )
                             if (isLoudModeEnabled && isSoundEnabled) {
                                 Text(
-                                    text = "Kanał alarmu • maksymalna moc",
+                                    text = if (audioOutputRoute == AudioOutputRoute.HEADPHONES ||
+                                        (audioOutputRoute == AudioOutputRoute.AUTO && connectedHeadphonesName != null)
+                                    ) {
+                                        "Wzmocnienie PCM • tylko słuchawki"
+                                    } else {
+                                        "Kanał alarmu • maksymalna moc"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AmberAccent
                                 )
@@ -404,6 +419,94 @@ fun IntervalTimerCircle(
                                 imageVector = Icons.Default.VolumeUp,
                                 contentDescription = "Zwiększ głośność o 10%",
                                 tint = volumeAccent
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Explicit Audio Output Route Selector (Auto / Headphones / Speaker)
+                    val routeStatusText = when (audioOutputRoute) {
+                        AudioOutputRoute.HEADPHONES -> {
+                            if (connectedHeadphonesName != null) {
+                                "Słuchawki: $connectedHeadphonesName"
+                            } else {
+                                "Brak podłączonych słuchawek"
+                            }
+                        }
+                        AudioOutputRoute.SPEAKER -> "Wymuszony głośnik telefonu"
+                        AudioOutputRoute.AUTO -> {
+                            if (connectedHeadphonesName != null) {
+                                "Auto → $connectedHeadphonesName"
+                            } else {
+                                "Auto → Głośnik telefonu"
+                            }
+                        }
+                    }
+                    val routeWarning = audioOutputRoute == AudioOutputRoute.HEADPHONES && connectedHeadphonesName == null
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Wyjście dźwięku",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = routeStatusText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (routeWarning) AmberAccent else CyanAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AudioOutputRoute.entries.forEach { route ->
+                            val isSelected = audioOutputRoute == route
+                            val icon = when (route) {
+                                AudioOutputRoute.AUTO -> Icons.Default.Devices
+                                AudioOutputRoute.HEADPHONES -> Icons.Default.Headphones
+                                AudioOutputRoute.SPEAKER -> Icons.Default.PhoneAndroid
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onSelectAudioOutputRoute(route) },
+                                label = {
+                                    Text(
+                                        text = route.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = route.label,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CyanAccent.copy(alpha = 0.2f),
+                                    selectedLabelColor = CyanAccent,
+                                    selectedLeadingIconColor = CyanAccent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("audio_route_${route.code.lowercase()}")
                             )
                         }
                     }

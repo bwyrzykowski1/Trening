@@ -41,6 +41,7 @@ import com.example.ui.screens.EditPlanScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SummaryScreen
 import com.example.ui.theme.PPLWorkoutTheme
+import com.example.ui.util.SoundCueUtil
 import com.example.ui.viewmodel.AppScreen
 import com.example.ui.viewmodel.WorkoutViewModel
 
@@ -86,13 +87,17 @@ fun WorkoutApp(viewModel: WorkoutViewModel = viewModel()) {
     val appContext = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Keep hardware volume buttons mapped to the active cue audio stream (MUSIC vs ALARM)
-    LaunchedEffect(activeWorkoutState.isLoudModeEnabled) {
-        (appContext as? Activity)?.volumeControlStream = if (activeWorkoutState.isLoudModeEnabled) {
-            AudioManager.STREAM_ALARM
-        } else {
-            AudioManager.STREAM_MUSIC
-        }
+    // Keep hardware volume buttons mapped to the exact audio stream for the selected output route
+    LaunchedEffect(
+        activeWorkoutState.audioOutputRoute,
+        activeWorkoutState.isLoudModeEnabled,
+        activeWorkoutState.connectedHeadphonesName
+    ) {
+        (appContext as? Activity)?.volumeControlStream = SoundCueUtil.resolveControlStream(
+            route = activeWorkoutState.audioOutputRoute,
+            isLoudModeEnabled = activeWorkoutState.isLoudModeEnabled,
+            hasHeadphonesConnected = activeWorkoutState.connectedHeadphonesName != null
+        )
     }
 
     // Immediately reconcile timer against monotonic wall-clock when returning from background/lock screen
@@ -100,6 +105,7 @@ fun WorkoutApp(viewModel: WorkoutViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.syncTimerWithClock()
+                viewModel.refreshConnectedAudioDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -164,6 +170,7 @@ fun WorkoutApp(viewModel: WorkoutViewModel = viewModel()) {
                         },
                         onAdjustSoundVolume = { viewModel.adjustSoundVolume(it) },
                         onToggleLoudMode = { viewModel.toggleLoudMode() },
+                        onSelectAudioOutputRoute = { viewModel.setAudioOutputRoute(it) },
                         onTestSound = { viewModel.testSoundCue() },
                         onTogglePlayPause = { viewModel.togglePlayPause() },
                         onSkipInterval = { viewModel.skipInterval() },

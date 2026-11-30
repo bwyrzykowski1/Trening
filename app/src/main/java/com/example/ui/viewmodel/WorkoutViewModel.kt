@@ -2,6 +2,9 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +18,7 @@ import com.example.data.model.WorkoutSessionEntity
 import com.example.service.WorkoutTimerService
 import com.example.ui.components.ChartDataPoint
 import com.example.ui.components.IntervalPhase
+import com.example.ui.util.AudioOutputRoute
 import com.example.ui.util.ElapsedClock
 import com.example.ui.util.HapticUtil
 import com.example.ui.util.SoundCueUtil
@@ -79,7 +83,9 @@ data class ActiveWorkoutState(
     val inputReps: String = "",
     val isSoundEnabled: Boolean = true,
     val soundVolume: Float = 1.0f,
-    val isLoudModeEnabled: Boolean = false
+    val isLoudModeEnabled: Boolean = false,
+    val audioOutputRoute: AudioOutputRoute = AudioOutputRoute.AUTO,
+    val connectedHeadphonesName: String? = null
 ) {
     val currentExercise: PlanExerciseEntity?
         get() = exercises.getOrNull(currentExerciseIndex)
@@ -153,12 +159,36 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
     private val _exportImportMessage = MutableStateFlow<String?>(null)
     val exportImportMessage: StateFlow<String?> = _exportImportMessage.asStateFlow()
 
+    private val audioManager: AudioManager? =
+        application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshConnectedAudioDevices()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshConnectedAudioDevices()
+        }
+    }
+
     init {
         val database = AppDatabase.getInstance(application)
         repository = WorkoutRepository(database.workoutDao())
         viewModelScope.launch {
             repository.preloadDefaultsIfEmpty()
         }
+        try {
+            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, null)
+        } catch (_: Exception) {
+            // Safely ignore in restricted environments
+        }
+        refreshConnectedAudioDevices()
+    }
+
+    fun refreshConnectedAudioDevices() {
+        val label = SoundCueUtil.getConnectedHeadphonesLabel(getApplication())
+        _activeWorkout.update { it.copy(connectedHeadphonesName = label) }
     }
 
     // Exercises for selected day
@@ -364,6 +394,8 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         val soundEnabled = soundPrefs.getBoolean(KEY_SOUND_ENABLED, true)
         val savedVolume = SoundCueUtil.normalizeVolume(soundPrefs.getFloat(KEY_SOUND_VOLUME, 1.0f))
         val loudMode = soundPrefs.getBoolean(KEY_LOUD_MODE, false)
+        val savedRoute = AudioOutputRoute.fromCode(soundPrefs.getString(KEY_AUDIO_ROUTE, AudioOutputRoute.AUTO.code))
+        val connectedHeadphones = SoundCueUtil.getConnectedHeadphonesLabel(getApplication())
 
         _activeWorkout.value = ActiveWorkoutState(
             isActive = true,
@@ -383,7 +415,9 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
             inputReps = "",
             isSoundEnabled = soundEnabled,
             soundVolume = savedVolume,
-            isLoudModeEnabled = loudMode
+            isLoudModeEnabled = loudMode,
+            audioOutputRoute = savedRoute,
+            connectedHeadphonesName = connectedHeadphones
         )
 
         loadSuggestionForExercise(firstExercise.name)
@@ -541,18 +575,20 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         var nextEnabled = true
         var nextVolume = 1.0f
         var loudMode = false
+        var route = AudioOutputRoute.AUTO
         _activeWorkout.update { state ->
             nextEnabled = !state.isSoundEnabled
             nextVolume = if (nextEnabled && state.soundVolume <= 0.01f) 0.8f else state.soundVolume
             loudMode = state.isLoudModeEnabled
+            route = state.audioOutputRoute
             state.copy(
                 isSoundEnabled = nextEnabled,
                 soundVolume = nextVolume
             )
         }
-        saveSoundPrefs(nextEnabled, nextVolume, loudMode)
+        saveSoundPrefs(nextEnabled, nextVolume, loudMode, route)
         if (nextEnabled) {
-            SoundCueUtil.applySystemStreamVolume(getApplication(), nextVolume, loudMode)
+            SoundCueUtil.applySystemStreamVolume(getApplication(), nextVolume, loudMode, route)
         }
     }
 
@@ -560,17 +596,19 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         val clamped = SoundCueUtil.normalizeVolume(volume)
         val enabled = clamped > 0.001f
         var loudMode = false
+        var route = AudioOutputRoute.AUTO
         _activeWorkout.update { state ->
             loudMode = state.isLoudModeEnabled
+            route = state.audioOutputRoute
             state.copy(
                 soundVolume = clamped,
                 isSoundEnabled = enabled
             )
         }
-        saveSoundPrefs(enabled, clamped, loudMode)
-        SoundCueUtil.applySystemStreamVolume(getApplication(), clamped, loudMode)
+        saveSoundPrefs(enabled, clamped, loudMode, route)
+        SoundCueUtil.applySystemStreamVolume(getApplication(), clamped, loudMode, route)
         if (playPreview && enabled) {
-            SoundCueUtil.playVolumePreviewCue(clamped, loudMode)
+            SoundCueUtil.playVolumePreviewCue(getApplication(), clamped, loudMode, route)
         }
     }
 
@@ -585,27 +623,61 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         var nextLoud = false
         var volume = 1.0f
         var enabled = true
+        var route = AudioOutputRoute.AUTO
         _activeWorkout.update { state ->
             nextLoud = !state.isLoudModeEnabled
             volume = state.soundVolume
             enabled = state.isSoundEnabled
+            route = state.audioOutputRoute
             state.copy(isLoudModeEnabled = nextLoud)
         }
-        saveSoundPrefs(enabled, volume, nextLoud)
+        saveSoundPrefs(enabled, volume, nextLoud, route)
         if (enabled && volume > 0f) {
-            SoundCueUtil.applySystemStreamVolume(getApplication(), volume, nextLoud)
-            SoundCueUtil.playVolumePreviewCue(volume, nextLoud)
+            SoundCueUtil.applySystemStreamVolume(getApplication(), volume, nextLoud, route)
+            SoundCueUtil.playVolumePreviewCue(getApplication(), volume, nextLoud, route)
+        }
+    }
+
+    fun setAudioOutputRoute(route: AudioOutputRoute) {
+        val connectedHeadphones = SoundCueUtil.getConnectedHeadphonesLabel(getApplication())
+        var volume = 1.0f
+        var enabled = true
+        var loudMode = false
+        _activeWorkout.update { state ->
+            volume = state.soundVolume
+            enabled = state.isSoundEnabled
+            loudMode = state.isLoudModeEnabled
+            state.copy(
+                audioOutputRoute = route,
+                connectedHeadphonesName = connectedHeadphones
+            )
+        }
+        saveSoundPrefs(enabled, volume, loudMode, route)
+        if (enabled && volume > 0f) {
+            SoundCueUtil.applySystemStreamVolume(getApplication(), volume, loudMode, route)
+            SoundCueUtil.playVolumePreviewCue(getApplication(), volume, loudMode, route)
         }
     }
 
     fun testSoundCue() {
+        refreshConnectedAudioDevices()
         val current = _activeWorkout.value
         val effectiveVolume = if (current.soundVolume > 0.001f) current.soundVolume else 0.8f
         if (!current.isSoundEnabled || current.soundVolume <= 0.001f) {
             setSoundVolume(effectiveVolume, playPreview = true)
         } else {
-            SoundCueUtil.applySystemStreamVolume(getApplication(), effectiveVolume, current.isLoudModeEnabled)
-            SoundCueUtil.playVolumePreviewCue(effectiveVolume, current.isLoudModeEnabled)
+            SoundCueUtil.applySystemStreamVolume(
+                getApplication(),
+                effectiveVolume,
+                current.isLoudModeEnabled,
+                current.audioOutputRoute
+            )
+            SoundCueUtil.playVolumePreviewCue(
+                getApplication(),
+                effectiveVolume,
+                current.isLoudModeEnabled,
+                current.audioOutputRoute
+            )
         }
     }
 
@@ -613,15 +685,25 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         return ActiveWorkoutState(
             isSoundEnabled = soundPrefs.getBoolean(KEY_SOUND_ENABLED, true),
             soundVolume = SoundCueUtil.normalizeVolume(soundPrefs.getFloat(KEY_SOUND_VOLUME, 1.0f)),
-            isLoudModeEnabled = soundPrefs.getBoolean(KEY_LOUD_MODE, false)
+            isLoudModeEnabled = soundPrefs.getBoolean(KEY_LOUD_MODE, false),
+            audioOutputRoute = AudioOutputRoute.fromCode(
+                soundPrefs.getString(KEY_AUDIO_ROUTE, AudioOutputRoute.AUTO.code)
+            ),
+            connectedHeadphonesName = SoundCueUtil.getConnectedHeadphonesLabel(getApplication())
         )
     }
 
-    private fun saveSoundPrefs(enabled: Boolean, volume: Float, loudMode: Boolean) {
+    private fun saveSoundPrefs(
+        enabled: Boolean,
+        volume: Float,
+        loudMode: Boolean,
+        route: AudioOutputRoute
+    ) {
         soundPrefs.edit()
             .putBoolean(KEY_SOUND_ENABLED, enabled)
             .putFloat(KEY_SOUND_VOLUME, SoundCueUtil.normalizeVolume(volume))
             .putBoolean(KEY_LOUD_MODE, loudMode)
+            .putString(KEY_AUDIO_ROUTE, route.code)
             .apply()
     }
 
@@ -643,7 +725,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
             if (tick.remainingSeconds != current.timerSecondsRemaining) {
                 if (current.isSoundEnabled && tick.remainingSeconds in 1..3 && lastCountdownBeepSecond != tick.remainingSeconds) {
                     lastCountdownBeepSecond = tick.remainingSeconds
-                    SoundCueUtil.playCountdownTick(current.soundVolume, current.isLoudModeEnabled)
+                    SoundCueUtil.playCountdownTick(
+                        getApplication(),
+                        current.soundVolume,
+                        current.isLoudModeEnabled,
+                        current.audioOutputRoute
+                    )
                 }
                 _activeWorkout.update {
                     it.copy(
@@ -724,7 +811,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         if (current.intervalPhase == IntervalPhase.EXERCISE) {
             // Set ended -> play set ended audio cue
             if (current.isSoundEnabled) {
-                SoundCueUtil.playSetEndedCue(current.soundVolume, current.isLoudModeEnabled)
+                SoundCueUtil.playSetEndedCue(
+                    getApplication(),
+                    current.soundVolume,
+                    current.isLoudModeEnabled,
+                    current.audioOutputRoute
+                )
             }
             // Switch to Rest interval (2 min = 120s)
             _activeWorkout.update {
@@ -742,7 +834,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         } else {
             // Rest ended -> play rest concluded chime (time to lift!)
             if (current.isSoundEnabled) {
-                SoundCueUtil.playRestConcludedCue(current.soundVolume, current.isLoudModeEnabled)
+                SoundCueUtil.playRestConcludedCue(
+                    getApplication(),
+                    current.soundVolume,
+                    current.isLoudModeEnabled,
+                    current.audioOutputRoute
+                )
             }
             // Finished rest interval -> prepare next set / exercise
             advanceToNextSetOrExercise(initialRemainingMs = nextRemainingMs)
@@ -783,7 +880,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         }
 
         if (current.isSoundEnabled) {
-            SoundCueUtil.playSetEndedCue(current.soundVolume, current.isLoudModeEnabled)
+            SoundCueUtil.playSetEndedCue(
+                getApplication(),
+                current.soundVolume,
+                current.isLoudModeEnabled,
+                current.audioOutputRoute
+            )
         }
         HapticUtil.vibrateShort(getApplication())
         startTimerLoop()
@@ -795,7 +897,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         val current = _activeWorkout.value
         if (current.intervalPhase == IntervalPhase.REST) {
             if (current.isSoundEnabled) {
-                SoundCueUtil.playRestConcludedCue(current.soundVolume, current.isLoudModeEnabled)
+                SoundCueUtil.playRestConcludedCue(
+                    getApplication(),
+                    current.soundVolume,
+                    current.isLoudModeEnabled,
+                    current.audioOutputRoute
+                )
             }
             HapticUtil.vibrateShort(getApplication())
             advanceToNextSetOrExercise(initialRemainingMs = WorkoutTimerMath.DEFAULT_INTERVAL_MS)
@@ -1052,7 +1159,12 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
             _activeWorkout.value = createIdleWorkoutState()
             _currentScreen.value = AppScreen.SUMMARY
             if (current.isSoundEnabled) {
-                SoundCueUtil.playWorkoutCompleteCue(current.soundVolume, current.isLoudModeEnabled)
+                SoundCueUtil.playWorkoutCompleteCue(
+                    getApplication(),
+                    current.soundVolume,
+                    current.isLoudModeEnabled,
+                    current.audioOutputRoute
+                )
             }
             HapticUtil.vibratePattern(getApplication())
         }
@@ -1070,6 +1182,9 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
+        try {
+            audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (_: Exception) {}
         WorkoutTimerService.stop(getApplication())
     }
 
@@ -1190,5 +1305,6 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_SOUND_ENABLED = "sound_enabled"
         private const val KEY_SOUND_VOLUME = "sound_volume"
         private const val KEY_LOUD_MODE = "loud_mode_enabled"
+        private const val KEY_AUDIO_ROUTE = "audio_output_route"
     }
 }

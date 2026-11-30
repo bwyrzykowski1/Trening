@@ -81,6 +81,7 @@ import com.example.ui.components.IntervalTimerCircle
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.LimeAccent
+import com.example.ui.util.AudioOutputRoute
 import com.example.ui.viewmodel.ActiveWorkoutState
 import java.util.Locale
 
@@ -94,6 +95,7 @@ fun ActiveWorkoutScreen(
     onSoundVolumeChangeFinished: () -> Unit,
     onAdjustSoundVolume: (Float) -> Unit,
     onToggleLoudMode: () -> Unit,
+    onSelectAudioOutputRoute: (AudioOutputRoute) -> Unit,
     onTestSound: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipInterval: () -> Unit,
@@ -267,11 +269,14 @@ fun ActiveWorkoutScreen(
                     isSoundEnabled = state.isSoundEnabled,
                     soundVolume = state.soundVolume,
                     isLoudModeEnabled = state.isLoudModeEnabled,
+                    audioOutputRoute = state.audioOutputRoute,
+                    connectedHeadphonesName = state.connectedHeadphonesName,
                     onToggleSound = onToggleSound,
                     onSoundVolumeChange = onSoundVolumeChange,
                     onSoundVolumeChangeFinished = onSoundVolumeChangeFinished,
                     onAdjustSoundVolume = onAdjustSoundVolume,
                     onToggleLoudMode = onToggleLoudMode,
+                    onSelectAudioOutputRoute = onSelectAudioOutputRoute,
                     onTestSound = onTestSound,
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipInterval = onSkipInterval,
