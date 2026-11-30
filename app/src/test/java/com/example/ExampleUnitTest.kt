@@ -351,4 +351,31 @@ class ExampleUnitTest {
                 com.example.ui.util.SoundCueUtil.headphoneTypePriority(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
         )
     }
+
+    @Test
+    fun testNextExerciseLastSetPreviewState() {
+        val exercises = DefaultWorkoutData.getDefaultExercises().filter { it.dayType == DayType.PUSH.code }
+        val nextLog = SetLogEntity(
+            sessionId = 5L,
+            exerciseName = exercises[1].name,
+            setNumber = 3,
+            weightKg = 24.5,
+            reps = 10
+        )
+        val state = com.example.ui.viewmodel.ActiveWorkoutState(
+            isActive = true,
+            dayType = DayType.PUSH,
+            exercises = exercises,
+            currentExerciseIndex = 0,
+            currentSetNumber = exercises[0].targetSets,
+            intervalPhase = com.example.ui.components.IntervalPhase.REST,
+            nextExerciseLastSet = nextLog
+        )
+
+        assertEquals(exercises[1].name, state.nextExercise?.name)
+        assertNotNull(state.nextExerciseLastSet)
+        assertEquals("24.5", com.example.ui.viewmodel.WorkoutSessionHelper.formatWeight(state.nextExerciseLastSet!!.weightKg))
+        assertEquals("80", com.example.ui.viewmodel.WorkoutSessionHelper.formatWeight(80.0))
+        assertEquals(10, state.nextExerciseLastSet!!.reps)
+    }
 }

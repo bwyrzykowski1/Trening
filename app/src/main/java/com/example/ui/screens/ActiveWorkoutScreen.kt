@@ -83,6 +83,7 @@ import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.LimeAccent
 import com.example.ui.util.AudioOutputRoute
 import com.example.ui.viewmodel.ActiveWorkoutState
+import com.example.ui.viewmodel.WorkoutSessionHelper
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -625,6 +626,90 @@ fun ActiveWorkoutScreen(
                             }
                         }
                     }
+
+                    // Upcoming Exercise Preview with Last Workout Weight & Reps (so user can prepare equipment)
+                    val upcomingEx = state.nextExercise
+                    if (upcomingEx != null) {
+                        item {
+                            val nextLastSet = state.nextExerciseLastSet
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upcoming_exercise_preview_card"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Następne ćwiczenie:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = upcomingEx.name,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${upcomingEx.targetSets} serie • ${upcomingEx.repsRangeLabel} powt.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (nextLastSet != null) {
+                                            LimeAccent.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.History,
+                                                contentDescription = "Ostatni ciężar i powtórzenia",
+                                                tint = if (nextLastSet != null) LimeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = "Ostatnio",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = if (nextLastSet != null) {
+                                                        "${WorkoutSessionHelper.formatWeight(nextLastSet.weightKg)} kg × ${nextLastSet.reps}"
+                                                    } else {
+                                                        "Brak"
+                                                    },
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (nextLastSet != null) LimeAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     // IntervalPhase.REST - Dedicated Rest & Transition Card
                     item {
@@ -841,22 +926,97 @@ fun ActiveWorkoutScreen(
                                     }
                                 } else if (state.nextExercise != null) {
                                     val nextEx = state.nextExercise!!
+                                    val nextLastSet = state.nextExerciseLastSet
                                     Text(
                                         text = "Ćwiczenie ukończone! Następne w planie:",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = LimeAccent
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = nextEx.name,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Partia: ${nextEx.muscleGroup} • ${nextEx.targetSets} serie po ${nextEx.repsRangeLabel} powt.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = nextEx.name,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Partia: ${nextEx.muscleGroup} • ${nextEx.targetSets} serie po ${nextEx.repsRangeLabel} powt.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (nextLastSet != null) {
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = LimeAccent.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, LimeAccent.copy(alpha = 0.4f)),
+                                                modifier = Modifier.testTag("next_exercise_last_set_pill")
+                                            ) {
+                                                Text(
+                                                    text = "${WorkoutSessionHelper.formatWeight(nextLastSet.weightKg)} kg × ${nextLastSet.reps}",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = LimeAccent,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("next_exercise_last_set_card"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (nextLastSet != null) {
+                                            LimeAccent.copy(alpha = 0.12f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.History,
+                                                contentDescription = null,
+                                                tint = if (nextLastSet != null) LimeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (nextLastSet != null) {
+                                                        "Ostatni trening (przygotuj ciężar):"
+                                                    } else {
+                                                        "Brak poprzednich wpisów"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = if (nextLastSet != null) {
+                                                        "${WorkoutSessionHelper.formatWeight(nextLastSet.weightKg)} kg × ${nextLastSet.reps} powt."
+                                                    } else {
+                                                        "Pierwsze wykonanie tego ćwiczenia"
+                                                    },
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (nextLastSet != null) LimeAccent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
 
                                     Spacer(modifier = Modifier.height(18.dp))
 

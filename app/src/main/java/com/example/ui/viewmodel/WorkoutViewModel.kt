@@ -79,6 +79,7 @@ data class ActiveWorkoutState(
     val startTimestamp: Long = 0L,
     val recordedLogs: List<SetLogEntity> = emptyList(),
     val suggestedLastSet: SetLogEntity? = null,
+    val nextExerciseLastSet: SetLogEntity? = null,
     val inputWeight: String = "",
     val inputReps: String = "",
     val isSoundEnabled: Boolean = true,
@@ -421,6 +422,7 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
         )
 
         loadSuggestionForExercise(firstExercise.name)
+        loadNextExerciseSuggestion(exercises.getOrNull(1)?.name)
         startTimerLoop()
         syncTimerNotification()
         _currentScreen.value = AppScreen.ACTIVE_WORKOUT
@@ -442,6 +444,22 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
                         lastSet.reps.toString()
                     } else state.inputReps
                 )
+            }
+        }
+    }
+
+    private fun loadNextExerciseSuggestion(nextExerciseName: String?) {
+        if (nextExerciseName.isNullOrBlank()) {
+            _activeWorkout.update { it.copy(nextExerciseLastSet = null) }
+            return
+        }
+        viewModelScope.launch {
+            val lastSet = repository.getLatestSetForExercise(nextExerciseName)
+            _activeWorkout.update { state ->
+                if (!state.nextExercise?.name.equals(nextExerciseName, ignoreCase = true)) {
+                    return@update state
+                }
+                state.copy(nextExerciseLastSet = lastSet)
             }
         }
     }
@@ -951,11 +969,14 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
                         intervalEndElapsedMs = nowElapsed + initialRemainingMs,
                         pausedRemainingMs = initialRemainingMs,
                         isTimerRunning = true,
+                        suggestedLastSet = null,
+                        nextExerciseLastSet = null,
                         inputWeight = existingLog?.let { log -> WorkoutSessionHelper.formatWeight(log.weightKg) } ?: "",
                         inputReps = existingLog?.reps?.toString() ?: ""
                     )
                 }
                 loadSuggestionForExercise(nextExercise.name)
+                loadNextExerciseSuggestion(current.exercises.getOrNull(nextExerciseIndex + 1)?.name)
                 startTimerLoop()
                 syncTimerNotification()
             } else {
@@ -1056,6 +1077,8 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
                     intervalEndElapsedMs = 0L,
                     pausedRemainingMs = WorkoutTimerMath.DEFAULT_INTERVAL_MS,
                     isTimerRunning = false,
+                    suggestedLastSet = if (isChangingExercise) null else it.suggestedLastSet,
+                    nextExerciseLastSet = if (isChangingExercise) null else it.nextExerciseLastSet,
                     inputWeight = prefilledWeight,
                     inputReps = prefilledReps
                 )
@@ -1071,6 +1094,8 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
                     intervalEndElapsedMs = nowElapsed + WorkoutTimerMath.DEFAULT_INTERVAL_MS,
                     pausedRemainingMs = WorkoutTimerMath.DEFAULT_INTERVAL_MS,
                     isTimerRunning = true,
+                    suggestedLastSet = if (isChangingExercise) null else it.suggestedLastSet,
+                    nextExerciseLastSet = if (isChangingExercise) null else it.nextExerciseLastSet,
                     inputWeight = prefilledWeight,
                     inputReps = prefilledReps
                 )
@@ -1080,6 +1105,7 @@ class WorkoutViewModel(application: Application) : AndroidViewModel(application)
 
         if (isChangingExercise) {
             loadSuggestionForExercise(targetExercise.name)
+            loadNextExerciseSuggestion(current.exercises.getOrNull(targetExerciseIndex + 1)?.name)
         }
         syncTimerNotification()
     }
